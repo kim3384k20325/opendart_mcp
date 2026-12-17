@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from 'axios';
 import { SqliteCache } from '../db/cache.js';
 import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
+import { iterateCorpCodes, dartErrorMessage } from './corpcode.js';
 import {
   DisclosureSearchResponse,
   CompanyOverviewResponse,
@@ -424,39 +425,59 @@ export class OpenDartClient {
     }
   }
 
+  // 동시에 여러 검색이 와도 다운로드·저장은 한 번만 한다
+  private corpCodeSync: Promise<void> | null = null;
+
   async syncCorpCodes(): Promise<void> {
     if (this.cache.hasCorpCodes()) {
       return;
     }
+    if (!this.corpCodeSync) {
+      this.corpCodeSync = this.downloadCorpCodes().finally(() => {
+        this.corpCodeSync = null;
+      });
+    }
+    return this.corpCodeSync;
+  }
+
+  private async downloadCorpCodes(): Promise<void> {
     console.error('[DEBUG] Downloading CorpCode XML dictionary...');
     const response = await this.axios.get('/corpCode.xml', {
       params: { crtfc_key: this.apiKey },
       responseType: 'arraybuffer'
     });
     
+    const count = this.importCorpCodeZip(Buffer.from(response.data));
+    console.error(`[DEBUG] Successfully stored ${count} CorpCodes.`);
+  }
+
+  // 압축 파일(또는 DART 오류 XML)을 받아 기업코드 표에 저장한다.
+  // 객체 트리를 만들지 않고 한 건씩 흘려 넣어 메모리를 적게 쓴다.
+  // scripts/build-corpcode-db.ts(이미지 빌드 시점)에서도 같은 함수를 쓴다.
+  importCorpCodeZip(buffer: Buffer): number {
+    // 키 오류 등은 zip이 아니라 XML로 온다 ('<' = 60)
+    if (buffer[0] === 60) {
+      const msg = dartErrorMessage(buffer.toString('utf8'));
+      throw new Error(msg ?? 'CorpCode download returned XML instead of a zip file.');
+    }
+
     console.error('[DEBUG] Extracting CorpCode zip...');
-    const zip = new AdmZip(Buffer.from(response.data));
-    const zipEntries = zip.getEntries();
-    const xmlEntry = zipEntries.find((entry) => entry.entryName === 'CORPCODE.xml');
+    const zip = new AdmZip(buffer);
+    const xmlEntry = zip.getEntries().find((entry) => entry.entryName.toUpperCase() === 'CORPCODE.XML');
     if (!xmlEntry) {
       throw new Error('CORPCODE.xml not found in the downloaded zip file.');
     }
-    
+
     const xmlData = xmlEntry.getData().toString('utf8');
-    console.error('[DEBUG] Parsing CorpCode XML...');
-    
-    const parser = new XMLParser({ parseTagValue: false });
-    const parsed = parser.parse(xmlData);
-    
-    if (parsed.result && parsed.result.list) {
-      console.error('[DEBUG] Storing CorpCodes into local SQLite cache...');
-      let list = parsed.result.list;
-      if (!Array.isArray(list)) list = [list];
-      this.cache.insertCorpCodes(list);
-      console.error(`[DEBUG] Successfully stored ${list.length} CorpCodes.`);
-    } else {
+    const err = dartErrorMessage(xmlData);
+    if (err) throw new Error(err);
+
+    console.error('[DEBUG] Streaming CorpCodes into local SQLite cache...');
+    const count = this.cache.insertCorpCodes(iterateCorpCodes(xmlData));
+    if (count === 0) {
       throw new Error('Failed to parse CorpCode XML list.');
     }
+    return count;
   }
 
   async searchCorpCode(query: string): Promise<CorpCode[]> {

@@ -111,3 +111,16 @@
   - **Found Bug:** The `corp_code` and `stock_code` values stored in the local SQLite cache were missing their leading zeros if they happened to be parsed as numeric by the XML engine, breaking downstream API calls which require 8-digit and 6-digit strings respectively.
   - **Successful Fix:** Explicitly padded `corp_code` to 8 characters and `stock_code` to 6 characters prior to Database insertion. Additionally updated the cache query logic to allow searching strictly by 8-digit `corp_code` as well.
 - Initial project setup.
+
+## 2026-12-17 — CorpCode 메모리 부족(OOM) 수정
+
+- `search_corpcode`가 Render Free(512MB)에서 기업코드 XML 전체를 객체 트리로 파싱하다 힙 한도(~259MB)에서 죽던 문제 수정
+  - `src/api/corpcode.ts`: `<list>` 블록을 한 건씩 읽는 저메모리 파서
+  - `SqliteCache.insertCorpCodes`: 제너레이터를 받아 한 트랜잭션으로 저장(중간에 죽어도 일부만 저장된 표가 남지 않음)
+  - 동시 요청 시 다운로드·저장을 한 번만 수행
+  - DART 오류 응답(키 오류 등)을 명확한 메시지로 표시
+  - 115,001건 합성 데이터 기준 최대 메모리 443MB → 223MB, 힙 128MB에서도 정상 완료
+- 기업코드 DB를 이미지 빌드 시점에 생성 (`src/scripts/build-corpcode-db.ts`)
+  - API 키는 BuildKit secret(`opendart_api_key`)으로만 전달, 이미지에 남지 않음
+  - 키가 없으면 건너뛰고 서버 시작 시 백그라운드로 내려받음
+- GitHub Actions: `OPENDART_API_KEY` 시크릿 전달, 매주 월요일 자동 재빌드, amd64만 빌드, 선택적 Render Deploy Hook 호출

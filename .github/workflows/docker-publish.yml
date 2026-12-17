@@ -4,6 +4,9 @@ on:
   push:
     branches: ["main"]
   workflow_dispatch:
+  # 매주 월요일 03:17 KST (일요일 18:17 UTC): 신규 상장·상호 변경을 반영하려고 기업코드 DB를 새로 받아 재빌드
+  schedule:
+    - cron: "17 18 * * 0"
 
 env:
   REGISTRY: ghcr.io
@@ -46,9 +49,27 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          # Render는 amd64만 쓰므로 arm64 빌드는 뺐다 (QEMU 빌드가 느림)
+          platforms: linux/amd64
           push: true
+          # 저장소 Settings > Secrets > Actions 에 OPENDART_API_KEY 를 등록해야 기업코드 DB가 이미지에 들어간다
+          secrets: |
+            opendart_api_key=${{ secrets.OPENDART_API_KEY }}
+          build-args: |
+            CORPCODE_BUILD_ID=${{ github.run_id }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 선택: Render Deploy Hook 을 RENDER_DEPLOY_HOOK_URL 시크릿으로 등록하면
+      # 새 이미지가 올라간 뒤 Render가 자동으로 다시 배포한다.
+      - name: Trigger Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null && echo "Render deploy triggered"
+          else
+            echo "RENDER_DEPLOY_HOOK_URL not set; skipping"
+          fi

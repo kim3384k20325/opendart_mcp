@@ -40,6 +40,12 @@ console.error(`[DEBUG] Resolved cache path: ${cachePath}`);
 const cache = new SqliteCache(cachePath);
 const client = new OpenDartClient(API_KEY, cache);
 
+// 기업코드 DB가 없으면(이미지에 미리 넣지 못한 경우) 서버 시작과 동시에 받아 둔다.
+// 첫 search_corpcode 요청이 다운로드를 기다리느라 끊기는 일을 줄인다.
+client.syncCorpCodes().catch((e) => {
+  console.error(`[WARNING] CorpCode warm-up failed: ${e?.message ?? e}`);
+});
+
 // Function to register all tools to an MCP server instance
 function registerAllTools(server: McpServer) {
   // CorpCode: Search corporate codes locally

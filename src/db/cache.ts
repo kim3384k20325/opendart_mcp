@@ -81,13 +81,16 @@ export class SqliteCache {
     return row.count > 0;
   }
 
-  insertCorpCodes(codes: { corp_code: string; corp_name: string; stock_code: string; modify_date: string }[]): void {
+  // 배열뿐 아니라 제너레이터도 받는다. 전체를 한 트랜잭션으로 넣으므로
+  // 중간에 프로세스가 죽어도 "일부만 들어간 기업코드 표"가 남지 않는다.
+  insertCorpCodes(codes: Iterable<{ corp_code: string; corp_name: string; stock_code: string; modify_date: string }>): number {
     const insert = this.db.prepare(`
       INSERT OR REPLACE INTO corp_codes (corp_code, corp_name, stock_code, modify_date)
       VALUES (@corp_code, @corp_name, @stock_code, @modify_date)
     `);
-    
-    const insertMany = this.db.transaction((items) => {
+
+    const insertMany = this.db.transaction((items: Iterable<any>) => {
+      let count = 0;
       for (const item of items) {
         // fast-xml-parser might return empty strings or arrays for empty tags, ensure they are strings
         let corpCode = String(item.corp_code || '').trim();
@@ -106,10 +109,12 @@ export class SqliteCache {
           stock_code: stockCode,
           modify_date: String(item.modify_date || '')
         });
+        count++;
       }
+      return count;
     });
 
-    insertMany(codes);
+    return insertMany(codes) as number;
   }
 
   searchCorpCodes(query: string): { corp_code: string; corp_name: string; stock_code: string; modify_date: string }[] {
